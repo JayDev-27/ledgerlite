@@ -721,7 +721,7 @@ export async function executeTool(
       return {
         status: 'awaiting_user_confirmation',
         pendingAction,
-        note: 'Nothing has changed yet. Tell the user exactly what will happen and ask them to press Confirm on the card.',
+        note: 'Nothing has changed yet. Tell the user exactly what will happen and ask them to press Confirm on the card below your reply.',
       };
     }
 

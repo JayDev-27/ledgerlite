@@ -81,7 +81,7 @@ CRITICAL OPERATIONAL RULES:
 
 7. CHANGING OR DELETING DATA:
    - When the user asks to delete, remove, clear, wipe, reset or start over (transactions, a month, a merchant, budgets, or everything), you MUST call the matching tool: delete_transactions, reset_budgets, reset_ledger, or recategorize_transactions. "Reset everything", "reset the whole budget and transactions" or "start fresh" means reset_ledger.
-   - These tools never change data by themselves. They show the user a confirmation card with the exact count. After calling one, say plainly what will happen and ask the user to press Confirm. NEVER claim that data was deleted, reset or changed.
+   - These tools never change data by themselves. They show the user a confirmation card with the exact count. After calling one, say plainly what will happen and ask the user to press Confirm on the card shown below your reply. NEVER claim that data was deleted, reset or changed.
    - Never refuse these requests and never tell the user to do it manually: the card is how they confirm.
 8. MONEY IN:
    - Salary, refunds, interest and money received are credits (money in), never expenses. To log one, call add_transaction with evidence bank_credit and kind income, refund or credit. Spending totals exclude credits.

@@ -32,6 +32,9 @@ export interface PendingAction {
   destructive: boolean;
 }
 
+/** "1 budget", "3 budgets", "1 recurring item"… */
+const n = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
 const inScope = (t: Transaction, s: TransactionScope) => {
   const day = t.date.slice(0, 10);
   if (s.startDate && day < s.startDate) return false;
@@ -79,7 +82,7 @@ export async function previewAction(action: AssistantAction, repo: Repository): 
       const budgets = (await repo.getBudgets()).filter((b) => !action.month || b.month === action.month);
       return {
         id, action, count: budgets.length, destructive: true,
-        title: action.month ? `Reset the ${action.month} budget` : `Reset all ${budgets.length} budgets`,
+        title: action.month ? `Reset the ${action.month} budget` : budgets.length === 1 ? 'Reset your budget' : `Reset all ${n(budgets.length, 'budget')}`,
         detail: 'Monthly limits and category envelopes will be removed. Transactions are not affected.',
       };
     }
@@ -90,7 +93,7 @@ export async function previewAction(action: AssistantAction, repo: Repository): 
       return {
         id, action, count: txs.length + budgets.length + recurring.length + rules.length, destructive: true,
         title: 'Reset transactions and budgets',
-        detail: `Removes ${txs.length} transactions, ${budgets.length} budgets, ${recurring.length} recurring items and ${rules.length} rules. Categories, settings, your Gemini key and memory are kept.`,
+        detail: `Removes ${n(txs.length, 'transaction')}, ${n(budgets.length, 'budget')}, ${n(recurring.length, 'recurring item')} and ${n(rules.length, 'rule')}. Categories, settings, your Gemini key and memory are kept.`,
       };
     }
     case 'recategorize': {
@@ -116,7 +119,7 @@ export async function executeAction(pending: PendingAction, repo: Repository): P
     case 'reset_budgets': {
       const budgets = (await repo.getBudgets()).filter((b) => !action.month || b.month === action.month);
       for (const b of budgets) await repo.deleteBudget(b.id);
-      return action.month ? `Reset the ${action.month} budget.` : `Reset ${budgets.length} budgets.`;
+      return action.month ? `Reset the ${action.month} budget.` : `Reset ${n(budgets.length, 'budget')}.`;
     }
     case 'reset_ledger': {
       const [txs, budgets, recurring, rules] = await Promise.all([
@@ -126,7 +129,7 @@ export async function executeAction(pending: PendingAction, repo: Repository): P
       for (const b of budgets) await repo.deleteBudget(b.id);
       for (const r of recurring) await repo.deleteRecurring(r.id);
       for (const r of rules) await repo.deleteRule(r.id);
-      return `Reset complete: removed ${txs.length} transactions, ${budgets.length} budgets, ${recurring.length} recurring items and ${rules.length} rules.`;
+      return `Reset complete: removed ${n(txs.length, 'transaction')}, ${n(budgets.length, 'budget')}, ${n(recurring.length, 'recurring item')} and ${n(rules.length, 'rule')}.`;
     }
     case 'recategorize': {
       const categories = await repo.getCategories();
