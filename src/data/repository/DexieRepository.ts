@@ -15,7 +15,9 @@ import type {
   TransactionFilter,
   PaginationOptions,
   PaginatedResult,
+  ReadOptions,
 } from './types';
+import { isCredit } from './types';
 
 export class DexieRepository implements Repository {
   protected db: FinanceDatabase;
@@ -46,6 +48,7 @@ export class DexieRepository implements Repository {
         filter.minAmount !== undefined ||
         filter.maxAmount !== undefined ||
         filter.recurringOnly ||
+        (filter.direction && filter.direction !== 'all') ||
         filter.needsReviewOnly ||
         filter.tags?.length ||
         (filter.search && filter.search.trim().length > 0));
@@ -113,6 +116,8 @@ export class DexieRepository implements Repository {
       if (filter.maxAmount !== undefined) {
         items = items.filter((tx) => tx.amount <= filter.maxAmount!);
       }
+      if (filter.direction === 'credit') items = items.filter((tx) => isCredit(tx));
+      if (filter.direction === 'debit') items = items.filter((tx) => !isCredit(tx));
       if (filter.recurringOnly) {
         items = items.filter((tx) => !!tx.recurringId);
       }
@@ -168,8 +173,9 @@ export class DexieRepository implements Repository {
     };
   }
 
-  async getAllTransactions(): Promise<Transaction[]> {
-    return this.db.transactions.orderBy('date').reverse().toArray();
+  async getAllTransactions(options?: ReadOptions): Promise<Transaction[]> {
+    const all = await this.db.transactions.orderBy('date').reverse().toArray();
+    return options?.includeCredits ? all : all.filter((t) => !isCredit(t));
   }
 
   async getTransaction(id: string): Promise<Transaction | undefined> {
@@ -178,14 +184,14 @@ export class DexieRepository implements Repository {
 
   async getTransactionsByDateRange(
     startDate: string,
-    endDate: string
+    endDate: string,
+    options?: ReadOptions
   ): Promise<Transaction[]> {
     const s = startDate.slice(0, 10);
     const e = endDate.includes('T') ? endDate : `${endDate.slice(0, 10)}T23:59:59.999Z`;
-    return this.db.transactions
-      .where('date')
-      .between(s, e, true, true)
-      .toArray();
+    const rows = await this.db.transactions.where('date').between(s, e, true, true).toArray();
+    // Spending views must never count money in as spend.
+    return options?.includeCredits ? rows : rows.filter((t) => !isCredit(t));
   }
 
   async createTransaction(

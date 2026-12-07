@@ -19,9 +19,14 @@ export interface Category {
   order?: number;
 }
 
+/** Money out (expense) or money in (income, refund, credit). Absent means debit. */
+export type TransactionDirection = 'debit' | 'credit';
+
 export interface Transaction {
   id: string;
   amount: number;
+  /** Absent on legacy records, which are all expenses (debits). */
+  direction?: TransactionDirection;
   currency: string;
   date: string; // ISO 8601 (YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss.sssZ)
   merchant: string;

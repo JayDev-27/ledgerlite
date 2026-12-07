@@ -7,7 +7,7 @@ import { sanitizeSensitiveText } from '@/lib/gemini/privacySanitizer';
 import type { RequestQueue } from '@/lib/gemini/requestQueue';
 import { DOCUMENT_TRANSACTION_TOOL } from './tools';
 import { groundUploadedRows, type SourcedItem } from './documentEvidence';
-import { canImportExpense, classifyStatementRow, isStatementSummary, reviewTransactions, transactionKindLabels } from './transactionReview';
+import { canImportCredit, canImportExpense, classifyStatementRow, isStatementSummary, reviewTransactions, transactionKindLabels } from './transactionReview';
 import type { AgentRunOptions, AgentTurnResult, ExtractedTransactionProposal, FileAttachment } from './types';
 
 const BINARY_MIMES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp']);
@@ -195,10 +195,13 @@ export async function runDocumentTurn(options: AgentRunOptions, repo: Repository
       }
       transactions.push(...reviewed);
       const eligible = reviewed.filter((row) => canImportExpense(row)).length;
+      const moneyIn = reviewed.filter((row) => canImportCredit(row));
+      const moneyInTotal = moneyIn.reduce((sum, row) => sum + row.amount, 0);
       const manual = reviewed.filter((row) => !canImportExpense(row) && canImportExpense(row, true)).length;
       const skipped = itemCount - reviewed.length;
       const lines = [heading, reviewed.length
-        ? `${reviewed.length} transaction rows found. ${eligible} eligible to add as spending.`
+        ? `${reviewed.length} transaction rows found. ${eligible} eligible to add as spending.` +
+          (moneyIn.length ? ` ${moneyIn.length} money-in ${moneyIn.length === 1 ? 'row' : 'rows'} (₹${moneyInTotal.toLocaleString('en-IN')}) will be saved separately as credits, never as spending.` : '')
         : ['No posted transaction rows found.', summary].filter(Boolean).join(' ')];
       if (manual) lines.push(`${manual} expense ${manual === 1 ? 'row needs' : 'rows need'} a visual check against the original before import.`);
       lines.push(...describeRows(reviewed));

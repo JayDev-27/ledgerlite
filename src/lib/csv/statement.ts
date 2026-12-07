@@ -22,11 +22,11 @@ export function statementHeaders(headers: string[]) {
   const names = headers.map((header) => header.toLowerCase().replace(/[^a-z0-9 /]/g, ' ').replace(/\s+/g, ' ').trim());
   const find = (pattern: RegExp) => names.findIndex((name) => pattern.test(name));
   return {
-    date: [find(/^(?:transaction|txn)\s*(?:date|dt)$/), find(/^date$/), find(/^(?:posting|value)\s*(?:date|dt)$/)]
+    date: [find(/^(?:transaction|txn|tran|trans)\s*(?:date|dt)$/), find(/^date$/), find(/^(?:posting|value)\s*(?:date|dt)$/)]
       .find((index) => index >= 0) ?? -1,
-    merchant: find(/^(?:description|transaction description|transaction details|narration|merchant|payee|particulars|details)$/),
-    debit: find(/^(?:debit|withdrawals?|money out)(?:\s+(?:amount|amt|inr|usd|dr))*(?: dr)?$/),
-    credit: find(/^(?:credit|deposits?|money in)(?:\s+(?:amount|amt|inr|usd|cr))*(?: cr)?$/),
+    merchant: find(/^(?:description|transaction description|transaction details|transaction remarks|remarks|narration|merchant|payee|particulars|details)$/),
+    debit: find(/^(?:debit|dr|withdrawals?|money out|paid out)(?:\s+(?:amount|amt|inr|usd|dr))*(?: dr)?$/),
+    credit: find(/^(?:credit|cr|deposits?|money in|paid in)(?:\s+(?:amount|amt|inr|usd|cr))*(?: cr)?$/),
     amount: find(/^(?:(?:transaction|txn)\s+)?amount(?:\s+[a-z]{3})?$/),
     type: find(/^(?:(?:transaction |txn )?type|direction|dr\s*\/?\s*cr|cr\s*\/?\s*dr|debit\s*\/?\s*credit)$/),
     balance: find(/^(?:running |closing |available )?balance(?:\s+\w{3})?$/),
@@ -66,16 +66,21 @@ export function readStatementRows(headers: string[], rows: string[][], columns =
   const columnMoney = (row: string[], index: number) => readStatementMoney(row[index]);
   const columnAmounts = rows.map((row) => columnMoney(row, columns.amount));
   const preamble = headers.join(' ') + ' ' + context;
-  const dateCells = rows.map((row) => row[columns.date]?.match(/^(\d{1,2})[/-](\d{1,2})[/-]\d{4}$/));
+  const dateCells = rows.map((row) => row[columns.date]?.trim().match(/^(\d{1,2})[/-](\d{1,2})[/-](?:\d{4}|\d{2})$/));
   const mustBeMdy = dateCells.some((parts) => Number(parts?.[2]) > 12);
   const mustBeDmy = dateCells.some((parts) => Number(parts?.[1]) > 12);
   const currencyFromHeaders = statementCurrency(preamble);
   const unsignedExpenseFile = (options.expensesOnly || isLedgerLiteExpenseExport(headers)) &&
     !hasStatementDirections(headers, rows, columns.amount);
   const dateOrder = options.dateOrder || context;
+  // LedgerLite is India-first and Indian banks print day-first: default to it for
+  // ambiguous dates unless the file itself signals a US-style export.
+  const usStatement = options.currency === 'USD' || /\bUSD\b|\$/.test(preamble);
+  const indianStatement = !usStatement;
   const dateFormat = mustBeMdy && !mustBeDmy ? 'M/d/yyyy' : mustBeDmy && !mustBeMdy ? 'd/M/yyyy'
     : /\bMM[-/]DD[-/]YYYY\b/i.test(dateOrder) ? 'M/d/yyyy'
-      : /\bDD[-/]MM[-/]YYYY\b/i.test(dateOrder) ? 'd/M/yyyy' : '';
+      : /\bDD[-/]MM[-/]YYYY\b/i.test(dateOrder) ? 'd/M/yyyy'
+        : indianStatement ? 'd/M/yyyy' : 'M/d/yyyy';
 
   // A payment/credit or explicit deposit provides a sign anchor. A checking balance
   // delta also confirms the convention when every comparable row agrees.
@@ -128,15 +133,23 @@ export function readStatementRows(headers: string[], rows: string[][], columns =
       direction = 'debit';
     }
 
-    const rawDate = row[columns.date] ?? '';
+    const rawDate = (row[columns.date] ?? '').trim();
     let date = '';
     if (/^\d{4}[-/]\d{2}[-/]\d{2}(?:$|T)/.test(rawDate)) {
       date = rawDate.slice(0, 10).replace(/\//g, '-');
     } else if (/^\d{1,2}[- ]+[A-Za-z]{3}[- ]+\d{4}$/.test(rawDate)) {
       const parsed = parse(rawDate.replace(/ +/g, '-'), 'd-MMM-yyyy', new Date(2000, 0, 1));
       if (isValid(parsed)) date = format(parsed, 'yyyy-MM-dd');
+    } else if (/^\d{1,2}[- ]+[A-Za-z]{3}[- ]+\d{2}$/.test(rawDate)) {
+      // 05-Nov-26 / 05 Nov 26 (HDFC, ICICI)
+      const parsed = parse(rawDate.replace(/ +/g, '-'), 'd-MMM-yy', new Date(2000, 0, 1));
+      if (isValid(parsed)) date = format(parsed, 'yyyy-MM-dd');
     } else if (dateFormat && /^\d{1,2}[/-]\d{1,2}[/-]\d{4}$/.test(rawDate)) {
       const parsed = parse(rawDate.replace(/-/g, '/'), dateFormat, new Date(2000, 0, 1));
+      if (isValid(parsed)) date = format(parsed, 'yyyy-MM-dd');
+    } else if (dateFormat && /^\d{1,2}[/-]\d{1,2}[/-]\d{2}$/.test(rawDate)) {
+      // 05/11/26 (HDFC exports two-digit years)
+      const parsed = parse(rawDate.replace(/-/g, '/'), dateFormat.replace('yyyy', 'yy'), new Date(2000, 0, 1));
       if (isValid(parsed)) date = format(parsed, 'yyyy-MM-dd');
     }
     const rowCurrency = row[columns.currency]?.trim().toUpperCase();

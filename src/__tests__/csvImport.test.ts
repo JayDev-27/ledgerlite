@@ -253,7 +253,11 @@ describe('Statement direction and currency', () => {
     const dual = parseStatementCsv('Date,Description,Debit,Credit\n2026-11-04,Unclear,100,100');
     expect(dual?.rows[0]).toMatchObject({ direction: 'unknown' });
     const signed = parseStatementCsv('Date,Description,Amount,Balance\n01/02/2026,One,100,100\n02/02/2026,Two,-25,75');
+    // India-first: ambiguous dd/mm dates read day-first; the unsigned direction stays unknown.
     expect(signed?.rows.map(({ date, direction }) => [date, direction]))
-      .toEqual([['', 'unknown'], ['', 'unknown']]);
+      .toEqual([['2026-02-01', 'unknown'], ['2026-02-02', 'unknown']]);
+    // A US-style export keeps month-first.
+    const us = parseStatementCsv('Date,Description,Amount\n01/02/2026,One,$100', { currency: 'USD' });
+    expect(us?.rows[0]?.date).toBe('2026-01-02');
   });
 });

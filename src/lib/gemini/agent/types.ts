@@ -80,6 +80,8 @@ export interface ExtractedTransactionProposal extends ExtractedTransactionItem {
   sourceFile?: string;
   documentSource?: DocumentRowSource;
   importBlockedReason?: string;
+  /** Verified money in (income, refund, credit) that can be saved as a credit. */
+  creditImportable?: boolean;
 }
 
 export interface FileAttachment {

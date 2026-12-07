@@ -10,7 +10,16 @@ import type {
   PaymentMethod,
 } from '@/types';
 
+/** Spending maths reads debits only; pass includeCredits to also read money in. */
+export interface ReadOptions {
+  includeCredits?: boolean;
+}
+
+export const isCredit = (tx: { direction?: string }) => tx.direction === 'credit';
+
 export interface TransactionFilter {
+  /** Transactions list: 'all' (default), only money out, or only money in. */
+  direction?: 'all' | 'debit' | 'credit';
   search?: string;
   startDate?: string;
   endDate?: string;
@@ -42,9 +51,9 @@ export interface PaginatedResult<T> {
 export interface Repository {
   // Transactions
   getTransactions(filter?: TransactionFilter, pagination?: PaginationOptions): Promise<PaginatedResult<Transaction>>;
-  getAllTransactions(): Promise<Transaction[]>;
+  getAllTransactions(options?: ReadOptions): Promise<Transaction[]>;
   getTransaction(id: string): Promise<Transaction | undefined>;
-  getTransactionsByDateRange(startDate: string, endDate: string): Promise<Transaction[]>;
+  getTransactionsByDateRange(startDate: string, endDate: string, options?: ReadOptions): Promise<Transaction[]>;
   createTransaction(tx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<Transaction>;
   addTransaction(tx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<Transaction>;
   updateTransaction(id: string, updates: Partial<Transaction>): Promise<Transaction>;

@@ -59,7 +59,7 @@ export const TransactionsPage: React.FC = () => {
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
 
   // Active Tab: 'all' | 'review' | 'recurring'
-  const [activeTab, setActiveTab] = useState<'all' | 'review' | 'recurring'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'credits' | 'review' | 'recurring'>('all');
 
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState('');
@@ -179,6 +179,7 @@ export const TransactionsPage: React.FC = () => {
         maxAmount: maxAmount ? parseFloat(maxAmount) : undefined,
         tags: selectedTag !== 'all' ? [selectedTag] : undefined,
         recurringOnly: activeTab === 'recurring' ? true : undefined,
+        direction: activeTab === 'credits' ? ('credit' as const) : undefined,
         needsReviewOnly: activeTab === 'review' ? true : undefined,
       };
 
@@ -497,6 +498,7 @@ export const TransactionsPage: React.FC = () => {
         value={activeTab}
         options={[
           { value: 'all', label: 'All transactions' },
+          { value: 'credits', label: 'Money in' },
           {
             value: 'review',
             label: 'Review queue',
@@ -987,9 +989,15 @@ export const TransactionsPage: React.FC = () => {
 
                       {/* Amount */}
                       <td className="p-3 text-right whitespace-nowrap">
-                        <span className="font-semibold tabular-nums text-sm text-deep-blue-950 dark:text-cream-100">
-                          {formatCurrency(tx.amount)}
-                        </span>
+                        {tx.direction === 'credit' ? (
+                          <span className="font-semibold tabular-nums text-sm text-emerald-700 dark:text-sky-400" title="Money in">
+                            +{formatCurrency(tx.amount)}
+                          </span>
+                        ) : (
+                          <span className="font-semibold tabular-nums text-sm text-deep-blue-950 dark:text-cream-100">
+                            {formatCurrency(tx.amount)}
+                          </span>
+                        )}
                       </td>
 
                       {/* Receipt Thumbnail */}

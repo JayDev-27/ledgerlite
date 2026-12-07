@@ -95,6 +95,10 @@ export function reviewTransactions(
       ? 'The currency is unclear.' : 'The spending ledger supports INR.';
     else if (Math.round(item.amount * 100) / 100 !== item.amount) importBlockedReason = 'Check the INR amount precision.';
 
+    // Money in is saved separately as a credit, never as spending.
+    const creditImportable = ['income', 'credit', 'refund'].includes(kind) && direction === 'credit' &&
+      Boolean(date) && currency === 'INR' && Math.round(item.amount * 100) / 100 === item.amount;
+
     const categoryInput = typeof item.category === 'string' ? item.category.trim().toLowerCase() : '';
     const category = categories.find((c) => c.id.toLowerCase() === categoryInput || c.name.toLowerCase() === categoryInput);
     const paymentMethod = paymentMethods.has(item.paymentMethod as PaymentMethod)
@@ -111,6 +115,7 @@ export function reviewTransactions(
       notes: typeof item.notes === 'string' && (!privacyMode || !document)
         ? (privacyMode ? sanitizeSensitiveText(item.notes.trim()) : item.notes.trim()) : undefined,
       importBlockedReason,
+      creditImportable,
     }];
   });
 }
@@ -153,4 +158,79 @@ export async function saveReviewedExpense(
   } catch (error) {
     if (!(await repo.getTransaction(tx.id))) throw error;
   }
+}
+
+/** Verified money in that can be saved as a credit (kept apart from spending). */
+export function canImportCredit(tx: ExtractedTransactionProposal, visuallyConfirmed = false): boolean {
+  if (!tx.creditImportable) return false;
+  if (!tx.documentSource) return !tx.sourceFile;
+  return tx.documentSource.verification === 'verified' ||
+    (visuallyConfirmed && tx.documentSource.verification === 'visual_review');
+}
+
+/** Either side of the ledger: a verified expense or verified money in. */
+export function canImportRow(tx: ExtractedTransactionProposal, visuallyConfirmed = false): boolean {
+  return canImportExpense(tx, visuallyConfirmed) || canImportCredit(tx, visuallyConfirmed);
+}
+
+export const INCOME_CATEGORY_ID = 'cat_income';
+
+/** Accounts created before money-in support get the Money In categories on first use. */
+export async function ensureIncomeCategories(repo: Repository) {
+  const categories = await repo.getCategories();
+  if (categories.some((c) => c.id === INCOME_CATEGORY_ID)) return categories;
+  const color = '#2F855A';
+  await repo.createCategory({ id: INCOME_CATEGORY_ID, name: 'Money In', parentId: null, type: 'savings', color, icon: 'ArrowDownLeft', order: 99 });
+  for (const [i, [id, name]] of ([['sub_salary', 'Salary'], ['sub_refunds', 'Refunds'], ['sub_interest', 'Interest'], ['sub_other_income', 'Other credits']] as const).entries()) {
+    await repo.createCategory({ id, name, parentId: INCOME_CATEGORY_ID, type: 'savings', color, icon: 'ArrowDownLeft', order: i + 1 });
+  }
+  return repo.getCategories();
+}
+
+function incomeSubcategory(tx: ExtractedTransactionProposal): string {
+  if (tx.kind === 'refund') return 'sub_refunds';
+  if (/\binterest\b/i.test(tx.merchant)) return 'sub_interest';
+  if (tx.kind === 'income') return 'sub_salary';
+  return 'sub_other_income';
+}
+
+export async function saveReviewedCredit(
+  tx: ExtractedTransactionProposal, repo: Repository, visuallyConfirmed = false,
+): Promise<void> {
+  if (!canImportCredit(tx, visuallyConfirmed) || directions[tx.evidence] !== 'credit' || !isCalendarDate(tx.date) ||
+      !Number.isFinite(tx.amount) || tx.amount <= 0 || tx.amount > Number.MAX_SAFE_INTEGER / 100) {
+    throw new Error('This row cannot be added as money in.');
+  }
+  if (await repo.getTransaction(tx.id)) return;
+  await ensureIncomeCategories(repo);
+  try {
+    await repo.addTransaction({
+      id: tx.id,
+      date: tx.date,
+      amount: tx.amount,
+      direction: 'credit',
+      currency: tx.currency,
+      merchant: tx.merchant,
+      categoryId: INCOME_CATEGORY_ID,
+      subcategoryId: incomeSubcategory(tx),
+      paymentMethod: tx.paymentMethod || 'net_banking',
+      notes: tx.notes,
+      tags: ['ai-imported', 'money-in'],
+      source: 'ai',
+    });
+  } catch (error) {
+    if (!(await repo.getTransaction(tx.id))) throw error;
+  }
+}
+
+/** Saves a reviewed row on the correct side of the ledger. */
+export async function saveReviewedTransaction(
+  tx: ExtractedTransactionProposal, repo: Repository, visuallyConfirmed = false,
+): Promise<'debit' | 'credit'> {
+  if (canImportCredit(tx, visuallyConfirmed)) {
+    await saveReviewedCredit(tx, repo, visuallyConfirmed);
+    return 'credit';
+  }
+  await saveReviewedExpense(tx, repo, visuallyConfirmed);
+  return 'debit';
 }

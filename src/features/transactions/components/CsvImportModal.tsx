@@ -176,7 +176,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
       // Check duplicates against all existing database transactions
       const existing = existingTransactions && existingTransactions.length > 50
         ? existingTransactions
-        : await repository.getAllTransactions();
+        : await repository.getAllTransactions({ includeCredits: true });
       const withDuplicates = detectDuplicates(validItems, existing);
       setPreparedItems(withDuplicates);
       setStep('preview');

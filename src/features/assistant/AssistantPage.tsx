@@ -19,7 +19,7 @@ import { secretsAdapter } from '@/lib/secrets';
 import { useSettingsStore } from '@/store/settingsStore';
 import { requestQueue, type TodayUsageStats } from '@/lib/gemini/requestQueue';
 import { runAgentTurn } from '@/lib/gemini/agent/agentLoop';
-import { saveReviewedExpense, transactionKindLabels } from '@/lib/gemini/agent/transactionReview';
+import { canImportRow, saveReviewedTransaction, transactionKindLabels } from '@/lib/gemini/agent/transactionReview';
 import type {
   ChatMessage,
   MemoryProposalRecord,
@@ -268,7 +268,7 @@ export const AssistantPage: React.FC = () => {
     importsInProgress.current.add(tx.id);
     setTxStatuses((prev) => ({ ...prev, [tx.id]: 'saving' }));
     try {
-      await saveReviewedExpense(tx, repository);
+      await saveReviewedTransaction(tx, repository);
       setTxStatuses((prev) => ({ ...prev, [tx.id]: 'added' }));
     } catch (err) {
       console.error('Failed to add transaction:', err);
@@ -667,8 +667,10 @@ export const AssistantPage: React.FC = () => {
 
                         {m.extractedTransactions && m.extractedTransactions.length > 0 && (() => {
                           const pending = m.extractedTransactions.filter(
-                            (tx) => !tx.importBlockedReason && (!txStatuses[tx.id] || ['pending', 'error'].includes(txStatuses[tx.id]!))
+                            (tx) => canImportRow(tx) && (!txStatuses[tx.id] || ['pending', 'error'].includes(txStatuses[tx.id]!))
                           );
+                          const pendingIn = pending.filter((tx) => tx.creditImportable).length;
+                          const pendingOut = pending.length - pendingIn;
                           const addedCount = m.extractedTransactions.filter(
                             (tx) => txStatuses[tx.id] === 'added'
                           ).length;
@@ -693,7 +695,10 @@ export const AssistantPage: React.FC = () => {
                                     className="h-8 px-3 rounded-lg text-[12px] font-medium bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs flex items-center gap-1.5 transition-colors disabled:opacity-50"
                                   >
                                     <Check className="w-3.5 h-3.5" />
-                                    <span>Add expenses ({pending.length})</span>
+                                    <span>
+                                      Import {pending.length}
+                                      {pendingIn > 0 && ` · ${pendingOut} out · ${pendingIn} in`}
+                                    </span>
                                   </button>
                                 )}
                               </div>
@@ -735,10 +740,10 @@ export const AssistantPage: React.FC = () => {
                                       </div>
 
                                       <div className="flex items-center gap-3 shrink-0">
-                                        <span className="font-semibold text-[14px] text-deep-blue-950 dark:text-white tabular-nums">
-                                          {tx.currency === 'INR' ? '₹' : tx.currency === 'Unknown' ? '' : `${tx.currency} `}{tx.amount.toLocaleString('en-IN', { minimumFractionDigits: Number.isInteger(tx.amount) ? 0 : 2, maximumFractionDigits: 4 })}
+                                        <span className={`font-semibold text-[14px] tabular-nums ${tx.direction === 'credit' ? 'text-emerald-700 dark:text-sky-400' : 'text-deep-blue-950 dark:text-white'}`}>
+                                          {tx.direction === 'credit' ? '+' : ''}{tx.currency === 'INR' ? '₹' : tx.currency === 'Unknown' ? '' : `${tx.currency} `}{tx.amount.toLocaleString('en-IN', { minimumFractionDigits: Number.isInteger(tx.amount) ? 0 : 2, maximumFractionDigits: 4 })}
                                         </span>
-                                        {tx.importBlockedReason ? null : status === 'pending' ? (
+                                        {!canImportRow(tx) ? null : status === 'pending' ? (
                                           <button
                                             type="button"
                                             onClick={() => handleAddTransaction(tx)}
