@@ -1,4 +1,5 @@
 import type { MemoryKind } from '@/types';
+import type { PendingAction } from '@/lib/assistant/actions';
 
 export interface QueryTransactionsArgs {
   startDate?: string;
@@ -112,6 +113,7 @@ export interface ChatMessage {
   toolExecutions?: ToolExecutionRecord[];
   proposals?: MemoryProposalRecord[];
   extractedTransactions?: ExtractedTransactionProposal[];
+  pendingActions?: PendingAction[];
   modelUsed?: string;
 }
 
@@ -120,6 +122,7 @@ export interface AgentTurnResult {
   toolExecutions: ToolExecutionRecord[];
   proposals: MemoryProposalRecord[];
   extractedTransactions: ExtractedTransactionProposal[];
+  pendingActions?: PendingAction[];
   modelUsed: string;
 }
 

@@ -12,6 +12,7 @@ import {
   Paperclip,
   FileText,
   Receipt,
+  TriangleAlert,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { repository } from '@/data/repository';
@@ -19,7 +20,11 @@ import { secretsAdapter } from '@/lib/secrets';
 import { useSettingsStore } from '@/store/settingsStore';
 import { requestQueue, type TodayUsageStats } from '@/lib/gemini/requestQueue';
 import { runAgentTurn } from '@/lib/gemini/agent/agentLoop';
-import { canImportRow, saveReviewedTransaction, transactionKindLabels } from '@/lib/gemini/agent/transactionReview';
+import { canImportRow, ensureIncomeCategories, INCOME_CATEGORY_ID, saveReviewedTransaction, transactionKindLabels } from '@/lib/gemini/agent/transactionReview';
+import { executeAction, previewAction, type PendingAction } from '@/lib/assistant/actions';
+import { helpText, matchCommands, parseSlashCommand, type ParsedCommand } from '@/lib/assistant/commands';
+import { parseExpenseTextLocally } from '@/lib/quickAddParser';
+import { todayInIndia } from '@/lib/periods/financialYear';
 import type {
   ChatMessage,
   MemoryProposalRecord,
@@ -154,6 +159,8 @@ export const AssistantPage: React.FC = () => {
   const [usageStats, setUsageStats] = useState<TodayUsageStats | null>(null);
   const [expandedTools, setExpandedTools] = useState<string | null>(null);
   const [proposalStatuses, setProposalStatuses] = useState<Record<string, 'pending' | 'approved' | 'rejected'>>({});
+  const [actionStatuses, setActionStatuses] = useState<Record<string, { state: 'pending' | 'running' | 'done' | 'cancelled' | 'error'; message?: string }>>({});
+  const [commandIndex, setCommandIndex] = useState(0);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [allowCloudAttachments, setAllowCloudAttachments] = useState(false);
@@ -287,9 +294,138 @@ export const AssistantPage: React.FC = () => {
     }
   };
 
+  const say = (text: string, pendingActions?: PendingAction[]) => {
+    if (pendingActions?.length) {
+      setActionStatuses((prev) => {
+        const next = { ...prev };
+        for (const a of pendingActions) next[a.id] = { state: 'pending' };
+        return next;
+      });
+    }
+    setMessages((prev) => [
+      ...prev,
+      { id: crypto.randomUUID(), role: 'assistant', text, timestamp: new Date().toISOString(), pendingActions },
+    ]);
+  };
+
+  const notifyDataChanged = () => window.dispatchEvent(new CustomEvent('transactions-updated'));
+
+  const runCommand = async (cmd: ParsedCommand, raw: string) => {
+    if (cmd.name !== 'clear') {
+      setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: 'user', text: raw, timestamp: new Date().toISOString() }]);
+    }
+    setInputMessage('');
+    const inr = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+    try {
+      switch (cmd.name) {
+        case 'help':
+          return say(helpText());
+        case 'clear':
+          setMessages([]);
+          setActionStatuses({});
+          return;
+        case 'memory':
+          setActiveTab('memory');
+          return;
+        case 'import':
+          fileInputRef.current?.click();
+          return say('Choose a bank statement (CSV or PDF) or a receipt. Debits and credits are kept separate.');
+        case 'summary':
+          return handleSend('Summarise this month: total spending by category, money in vs money out, and anything unusual. Cite the transaction counts.');
+        case 'error':
+          return say(cmd.message);
+        case 'add': {
+          const draft = parseExpenseTextLocally(cmd.text);
+          if (!draft.amount) return say('I couldn’t find an amount. Try: `/add 420 swiggy dinner upi`');
+          const categories = await repository.getCategories();
+          const category = categories.find((c) => c.id === (draft.subcategoryId ?? draft.categoryId)) ??
+            categories.find((c) => c.id === 'cat_misc' || c.id === 'cat_other');
+          if (!category) return say('No category is available yet. Open Settings to restore the defaults.');
+          await repository.createTransaction({
+            amount: draft.amount,
+            currency: 'INR',
+            date: draft.date,
+            merchant: draft.merchant || 'Expense',
+            categoryId: category.parentId || category.id,
+            subcategoryId: category.parentId ? category.id : null,
+            paymentMethod: draft.paymentMethod,
+            notes: draft.notes,
+            tags: ['chat'],
+            source: 'manual',
+          });
+          notifyDataChanged();
+          return say(`Logged **${inr(draft.amount)}** · ${draft.merchant || 'Expense'} · ${category.name} · ${draft.date}.`);
+        }
+        case 'income': {
+          await ensureIncomeCategories(repository);
+          const sub = /salary|payroll|wage/i.test(cmd.source) ? 'sub_salary'
+            : /refund|cashback|return/i.test(cmd.source) ? 'sub_refunds'
+              : /interest/i.test(cmd.source) ? 'sub_interest' : 'sub_other_income';
+          await repository.createTransaction({
+            amount: cmd.amount,
+            direction: 'credit',
+            currency: 'INR',
+            date: todayInIndia(),
+            merchant: cmd.source,
+            categoryId: INCOME_CATEGORY_ID,
+            subcategoryId: sub,
+            paymentMethod: 'net_banking',
+            tags: ['chat', 'money-in'],
+            source: 'manual',
+          });
+          notifyDataChanged();
+          return say(`Recorded **${inr(cmd.amount)}** money in · ${cmd.source} · ${todayInIndia()}. It counts as income, not spending.`);
+        }
+        case 'budget': {
+          const month = cmd.month ?? todayInIndia().slice(0, 7);
+          const existing = await repository.getBudgetForMonth(month);
+          await repository.setBudget({
+            ...(existing ?? { id: `budget_${month}`, month, categoryLimits: {}, rollover: false }),
+            totalLimit: cmd.amount,
+          });
+          notifyDataChanged();
+          return say(`Set the **${month}** budget to **${inr(cmd.amount)}**${existing ? ' (category envelopes kept)' : ''}.`);
+        }
+        case 'reset': {
+          const pending = await previewAction(
+            cmd.target === 'all' ? { kind: 'reset_ledger' }
+              : cmd.target === 'budgets' ? { kind: 'reset_budgets' }
+                : { kind: 'delete_transactions', scope: {} },
+            repository
+          );
+          return say(pending.count ? 'This permanently deletes data. Confirm below to continue.' : 'There’s nothing to reset.', pending.count ? [pending] : undefined);
+        }
+      }
+    } catch (err) {
+      console.error('Command failed:', err);
+      say(`That didn’t work: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const confirmAction = async (pending: PendingAction) => {
+    if (actionStatuses[pending.id]?.state !== 'pending') return;
+    setActionStatuses((prev) => ({ ...prev, [pending.id]: { state: 'running' } }));
+    try {
+      const message = await executeAction(pending, repository);
+      setActionStatuses((prev) => ({ ...prev, [pending.id]: { state: 'done', message } }));
+      notifyDataChanged();
+    } catch (err) {
+      setActionStatuses((prev) => ({ ...prev, [pending.id]: { state: 'error', message: err instanceof Error ? err.message : String(err) } }));
+    }
+  };
+
+  const cancelAction = (pending: PendingAction) =>
+    setActionStatuses((prev) => ({ ...prev, [pending.id]: { state: 'cancelled', message: 'Cancelled. Nothing was changed.' } }));
+
   const handleSend = async (userText: string) => {
     const trimmed = userText.trim();
     if ((!trimmed && attachments.length === 0) || isLoading || readingFiles) return;
+
+    const command = attachments.length === 0 ? parseSlashCommand(trimmed) : null;
+    if (command) {
+      await runCommand(command, trimmed);
+      return;
+    }
 
     const currentAttachments = [...attachments];
     const userMsg: ChatMessage = {
@@ -358,6 +494,14 @@ export const AssistantPage: React.FC = () => {
         });
       }
 
+      if (result.pendingActions?.length) {
+        setActionStatuses((prev) => {
+          const next = { ...prev };
+          for (const a of result.pendingActions ?? []) next[a.id] = { state: 'pending' };
+          return next;
+        });
+      }
+
       if (result.extractedTransactions?.length) {
         setTxStatuses((prev) => {
           const next = { ...prev };
@@ -383,6 +527,7 @@ export const AssistantPage: React.FC = () => {
           toolExecutions: result.toolExecutions,
           proposals: result.proposals,
           extractedTransactions: result.extractedTransactions,
+          pendingActions: result.pendingActions,
           modelUsed: result.modelUsed,
         },
       ]);
@@ -624,6 +769,65 @@ export const AssistantPage: React.FC = () => {
                           </div>
                         )}
 
+                        {m.pendingActions?.map((pending) => {
+                          const st = actionStatuses[pending.id] ?? { state: 'pending' as const };
+                          return (
+                            <div
+                              key={pending.id}
+                              role="group"
+                              aria-label={pending.title}
+                              className={clsx(
+                                'rounded-2xl border p-4 animate-fadeIn',
+                                pending.destructive && st.state === 'pending'
+                                  ? 'border-rose-300/70 bg-rose-50/60 dark:border-rose-400/25 dark:bg-rose-500/[0.06]'
+                                  : 'border-cream-200 dark:border-white/[0.08] bg-white dark:bg-white/[0.02]'
+                              )}
+                            >
+                              <p className="flex items-center gap-2 text-[14px] font-medium text-deep-blue-950 dark:text-white">
+                                {pending.destructive && <TriangleAlert className="w-4 h-4 text-rose-500 dark:text-rose-300" strokeWidth={1.75} />}
+                                {pending.title}
+                              </p>
+                              <p className="mt-1 text-[13px] text-deep-blue-900/60 dark:text-white/55">{pending.detail}</p>
+                              <div className="mt-3 flex items-center gap-2">
+                                {st.state === 'pending' ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => confirmAction(pending)}
+                                      className={clsx(
+                                        'h-8 px-3.5 rounded-lg text-[13px] font-medium',
+                                        pending.destructive ? 'bg-rose-600 text-white hover:bg-rose-700' : 'bg-deep-blue-950 text-white dark:bg-white dark:text-black'
+                                      )}
+                                    >
+                                      {pending.destructive ? 'Confirm delete' : 'Confirm'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => cancelAction(pending)}
+                                      className="h-8 px-3 rounded-lg text-[13px] text-deep-blue-900/55 hover:text-deep-blue-950 dark:text-white/45 dark:hover:text-white hover:bg-deep-blue-50/60 dark:hover:bg-white/[0.05]"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                ) : st.state === 'running' ? (
+                                  <span className="text-[13px] text-deep-blue-900/55 dark:text-white/50">Working…</span>
+                                ) : (
+                                  <span
+                                    role="status"
+                                    className={clsx(
+                                      'inline-flex items-center gap-1.5 text-[13px]',
+                                      st.state === 'error' ? 'text-rose-600 dark:text-rose-300' : 'text-deep-blue-900/60 dark:text-white/55'
+                                    )}
+                                  >
+                                    {st.state === 'done' && <Check className="w-3.5 h-3.5" />}
+                                    {st.message}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+
                         {m.proposals?.map((proposal) => {
                           const status = proposalStatuses[proposal.memoryId] || 'pending';
                           return (
@@ -805,6 +1009,38 @@ export const AssistantPage: React.FC = () => {
 
           {/* Composer */}
           <div className="sticky bottom-20 md:bottom-6 pt-4">
+            {(() => {
+              const suggestions = matchCommands(inputMessage);
+              if (!suggestions.length) return null;
+              return (
+                <ul
+                  id="slash-menu"
+                  role="listbox"
+                  aria-label="Commands"
+                  className="liquid-glass mb-2 rounded-2xl p-1.5 !bg-white/95 dark:!bg-[#141516]/[0.95]"
+                >
+                  {suggestions.map((c, i) => (
+                    <li key={c.name} role="option" aria-selected={i === commandIndex % suggestions.length}>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setInputMessage(`/${c.name} `);
+                          inputRef.current?.focus();
+                        }}
+                        className={clsx(
+                          'w-full flex items-baseline gap-3 px-3 py-2 rounded-xl text-left transition-colors',
+                          i === commandIndex % suggestions.length ? 'bg-deep-blue-50 dark:bg-white/[0.07]' : 'hover:bg-deep-blue-50/60 dark:hover:bg-white/[0.04]'
+                        )}
+                      >
+                        <span className="font-mono text-[13px] text-deep-blue-950 dark:text-white">{c.usage}</span>
+                        <span className="text-[12px] text-deep-blue-900/50 dark:text-white/40 truncate">{c.description}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              );
+            })()}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -884,8 +1120,29 @@ export const AssistantPage: React.FC = () => {
                   ref={inputRef}
                   rows={1}
                   value={inputMessage}
-                  onChange={(e) => setInputMessage(e.target.value)}
+                  onChange={(e) => {
+                    setInputMessage(e.target.value);
+                    setCommandIndex(0);
+                  }}
+                  aria-controls={matchCommands(inputMessage).length ? 'slash-menu' : undefined}
                   onKeyDown={(e) => {
+                    const suggestions = matchCommands(inputMessage);
+                    if (suggestions.length) {
+                      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setCommandIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : suggestions.length - 1)) % suggestions.length);
+                        return;
+                      }
+                      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && inputMessage.trim() !== `/${suggestions[commandIndex % suggestions.length]!.name}`)) {
+                        e.preventDefault();
+                        setInputMessage(`/${suggestions[commandIndex % suggestions.length]!.name} `);
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        setInputMessage('');
+                        return;
+                      }
+                    }
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
                       handleSend(inputMessage);
@@ -894,7 +1151,7 @@ export const AssistantPage: React.FC = () => {
                   placeholder={
                     attachments.length > 0
                       ? 'Add instructions or press enter to analyze…'
-                      : 'Ask about spending, or attach receipts, statements…'
+                      : 'Ask anything, attach a statement, or type / for commands…'
                   }
                   disabled={isLoading}
                   className="flex-1 resize-none bg-transparent py-2 text-[15px] leading-6 text-deep-blue-950 dark:text-white placeholder:text-deep-blue-900/35 dark:placeholder:text-white/30 focus:outline-none focus-visible:outline-none"

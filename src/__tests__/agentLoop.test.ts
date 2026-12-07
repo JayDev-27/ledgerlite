@@ -108,6 +108,40 @@ describe('Agentic Chat Assistant Loop — Max 2 Tool Rounds & Code Computation',
     expect(result.toolExecutions.length).toBe(0);
   });
 
+  it('turns "reset my budgets and transactions" into a confirmation card without deleting anything', async () => {
+    const bulkDelete = vi.fn(async () => undefined);
+    const deleteBudget = vi.fn(async () => undefined);
+    Object.assign(mockRepo, {
+      getBudgets: vi.fn(async () => [{ id: 'budget_2026-11', month: '2026-11', totalLimit: 50000, categoryLimits: {}, rollover: false }]),
+      getRecurring: vi.fn(async () => []),
+      getRules: vi.fn(async () => []),
+      bulkDeleteTransactions: bulkDelete,
+      deleteBudget,
+    });
+    mockGenerateContent.mockResolvedValueOnce({
+      functionCalls: [{ name: 'reset_ledger', args: {} }],
+      candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'reset_ledger', args: {} } }] } }],
+    });
+    mockGenerateContent.mockResolvedValueOnce({
+      text: 'This will remove 2 transactions and 1 budget. Press Confirm on the card to continue.',
+      functionCalls: undefined,
+    });
+
+    const result = await runAgentTurn(
+      { userQuery: 'Reset the whole budget and transactions', apiKey: 'test-key' },
+      mockRepo,
+      mockQueue
+    );
+
+    expect(result.pendingActions).toHaveLength(1);
+    expect(result.pendingActions?.[0]).toMatchObject({ title: 'Reset transactions and budgets', count: 3, destructive: true });
+    expect(bulkDelete).not.toHaveBeenCalled();
+    expect(deleteBudget).not.toHaveBeenCalled();
+    const firstCall = mockGenerateContent.mock.calls[0]?.[0] as { config: { systemInstruction: string } };
+    expect(firstCall.config.systemInstruction).toContain('reset_ledger');
+    expect(firstCall.config.systemInstruction).toContain('NEVER claim that data was deleted');
+  });
+
   it('executes 1 tool call round, feeds verified output back to model, and returns final answer', async () => {
     // Round 1: Model calls query_transactions
     mockGenerateContent.mockResolvedValueOnce({

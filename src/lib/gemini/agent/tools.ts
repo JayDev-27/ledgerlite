@@ -13,6 +13,7 @@ import type {
 } from './types';
 
 import { reviewTransactions } from './transactionReview';
+import { findCategoryId, previewAction, type AssistantAction } from '@/lib/assistant/actions';
 
 const transactionFields: NonNullable<FunctionDeclaration['parameters']> = {
   type: Type.OBJECT,
@@ -238,8 +239,53 @@ export const CHAT_TOOLS_DECLARATIONS: FunctionDeclaration[] = [
   DOCUMENT_TRANSACTION_TOOL,
   {
     name: 'add_transaction',
-    description: 'Propose a single transaction explicitly requested by the user for review.',
+    description: 'Propose a single transaction explicitly requested by the user for review. For an expense use evidence explicit_expense and kind expense. For money received (salary, refund, interest, a friend paying back) use evidence bank_credit and kind income, refund or credit.',
     parameters: transactionFields,
+  },
+  {
+    name: 'delete_transactions',
+    description: 'Request deletion of transactions. Does NOT delete anything itself: it shows the user a confirmation card with the exact count. Use scope "all" for every transaction, or "filter" with the fields below.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        scope: { type: Type.STRING, enum: ['all', 'filter'], description: 'all = every transaction; filter = only those matching the other fields.' },
+      startDate: { type: Type.STRING, description: 'Inclusive start date YYYY-MM-DD. Omit for no lower bound.' },
+      endDate: { type: Type.STRING, description: 'Inclusive end date YYYY-MM-DD. Omit for no upper bound.' },
+      merchant: { type: Type.STRING, description: 'Case-insensitive text the merchant/description must contain.' },
+      category: { type: Type.STRING, description: 'Category name or id to limit to.' },
+      direction: { type: Type.STRING, enum: ['debit', 'credit'], description: 'debit = spending only, credit = money in only. Omit for both.' },
+      },
+      required: ['scope'],
+    },
+  },
+  {
+    name: 'reset_budgets',
+    description: 'Request removal of saved budgets (all months, or one month). Shows a confirmation card; does not change data itself. Transactions are untouched.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: { month: { type: Type.STRING, description: 'YYYY-MM to reset one month. Omit to reset every budget.' } },
+    },
+  },
+  {
+    name: 'reset_ledger',
+    description: 'Request a full reset of transactions, budgets, recurring items and rules (a fresh start). Keeps categories, settings, the Gemini key and memory. Shows a confirmation card; does not change data itself.',
+    parameters: { type: Type.OBJECT, properties: {} },
+  },
+  {
+    name: 'recategorize_transactions',
+    description: 'Request moving matching transactions to another category. Shows a confirmation card with the exact count; does not change data itself.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        toCategory: { type: Type.STRING, description: 'Target category name or id.' },
+      startDate: { type: Type.STRING, description: 'Inclusive start date YYYY-MM-DD. Omit for no lower bound.' },
+      endDate: { type: Type.STRING, description: 'Inclusive end date YYYY-MM-DD. Omit for no upper bound.' },
+      merchant: { type: Type.STRING, description: 'Case-insensitive text the merchant/description must contain.' },
+      category: { type: Type.STRING, description: 'Category name or id to limit to.' },
+      direction: { type: Type.STRING, enum: ['debit', 'credit'], description: 'debit = spending only, credit = money in only. Omit for both.' },
+      },
+      required: ['toCategory'],
+    },
   },
 ];
 
@@ -644,6 +690,38 @@ export async function executeTool(
         count: transactions.length,
         rejected: items.length - transactions.length,
         transactions,
+      };
+    }
+
+    case 'delete_transactions':
+    case 'reset_budgets':
+    case 'reset_ledger':
+    case 'recategorize_transactions': {
+      const scope = {
+        startDate: typeof args.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.startDate) ? args.startDate : undefined,
+        endDate: typeof args.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.endDate) ? args.endDate : undefined,
+        merchant: typeof args.merchant === 'string' && args.merchant.trim() ? args.merchant.trim() : undefined,
+        categoryId: findCategoryId(typeof args.category === 'string' ? args.category : undefined, categories),
+        direction: args.direction === 'credit' || args.direction === 'debit' ? args.direction : undefined,
+      } as const;
+      let action: AssistantAction;
+      if (name === 'delete_transactions') {
+        action = { kind: 'delete_transactions', scope: args.scope === 'all' ? {} : scope };
+      } else if (name === 'reset_budgets') {
+        const month = typeof args.month === 'string' && /^\d{4}-\d{2}$/.test(args.month) ? args.month : undefined;
+        action = { kind: 'reset_budgets', month };
+      } else if (name === 'reset_ledger') {
+        action = { kind: 'reset_ledger' };
+      } else {
+        const categoryId = findCategoryId(typeof args.toCategory === 'string' ? args.toCategory : undefined, categories);
+        if (!categoryId) return { status: 'error', error: `No category matches "${String(args.toCategory)}". Call list_categories and retry.` };
+        action = { kind: 'recategorize', scope, categoryId };
+      }
+      const pendingAction = await previewAction(action, repo);
+      return {
+        status: 'awaiting_user_confirmation',
+        pendingAction,
+        note: 'Nothing has changed yet. Tell the user exactly what will happen and ask them to press Confirm on the card.',
       };
     }
 
