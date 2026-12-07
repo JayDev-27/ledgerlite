@@ -85,6 +85,8 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   const hasSplitAmounts = directionColumns.debit >= 0 || directionColumns.credit >= 0;
   const isStatement = hasStatementDirections(headers, rawRows, mapping.amount ?? undefined);
 
+  if (!isOpen) return null;
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
